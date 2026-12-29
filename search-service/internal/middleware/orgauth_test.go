@@ -295,29 +295,6 @@ func TestSetRequestContextReturns401ForMissingOrUnparseableJWT(t *testing.T) {
 	}
 }
 
-func TestSetRequestContextReturns401ForInvalidIssuer(t *testing.T) {
-	validator := &fakeOrgValidator{valid: true}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email")
-
-	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
-	req.Host = "acme.platform-mesh.io"
-	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
-		"iss":   "https://idp.example.org/no-realms-segment",
-		"email": "user@example.org",
-	}))
-	req = req.WithContext(ctx)
-
-	rr := httptest.NewRecorder()
-	mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Fatalf("next handler must not be called")
-	})).ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rr.Code)
-	}
-}
-
 func TestSetRequestContextLocalhostUsesHostOrgAndValidatesJWT(t *testing.T) {
 	validator := &fakeOrgValidator{valid: true}
 	mw := NewOrgContextMiddleware(validator, false, "local-org-test", "email")
@@ -499,13 +476,6 @@ func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
 			problem: "authentication-required",
 		},
 		{
-			name: "issuer without realm", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
-			claims:    map[string]any{"iss": "https://idp.example.org", "email": "user@example.org"},
-			validator: &fakeOrgValidator{valid: true},
-			status:    http.StatusUnauthorized, category: httperr.CategoryAuthentication,
-			problem: "authentication-required",
-		},
-		{
 			name: "validator failure", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
 			claims: validToken, validator: &fakeOrgValidator{err: errors.New("kcp unreachable")},
 			status: http.StatusInternalServerError, category: httperr.CategoryAuthentication,
@@ -551,6 +521,44 @@ func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
 			}
 			if body := rr.Body.String(); strings.Contains(body, "kcp") || strings.Contains(body, "topsecretquery") {
 				t.Fatalf("error body leaked internals: %s", body)
+			}
+		})
+	}
+}
+
+func TestSetRequestContextAcceptsExternalOIDC(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		name := "invalid"
+		if valid {
+			name = "valid"
+		}
+		t.Run(name, func(t *testing.T) {
+			validator := &fakeOrgValidator{valid: valid}
+			mw := NewOrgContextMiddleware(validator, false, "local", "email")
+			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search", nil)
+			req.Host = "acme.platform-mesh.io:8443"
+			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+				"iss": "https://identity.example.org", "email": "user@example.org",
+			}))
+			rr := httptest.NewRecorder()
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !valid {
+					t.Fatal("invalid token reached handler")
+				}
+				rc, err := appcontext.GetRequestContext(r.Context())
+				if err != nil || rc.User != "user@example.org" || rc.Organization != "acme" {
+					t.Fatalf("unexpected context: %+v, %v", rc, err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mw.SetRequestContext()(next).ServeHTTP(rr, req.WithContext(ctx))
+			want := http.StatusUnauthorized
+			if valid {
+				want = http.StatusNoContent
+			}
+			if rr.Code != want || validator.calls != 1 {
+				t.Fatalf("status=%d validator calls=%d", rr.Code, validator.calls)
 			}
 		})
 	}

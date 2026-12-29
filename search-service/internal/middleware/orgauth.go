@@ -110,11 +110,9 @@ func (o *OrgContextMiddleware) SetRequestContext() func(http.Handler) http.Handl
 				return
 			}
 
-			tenant, err := extractTenant(token.Issuer)
-			if err != nil {
-				httperr.Write(w, r, httperr.AuthenticationRequired)
-				return
-			}
+			// Realm metadata is optional for external OIDC providers.
+			// Token validation and authorization are independent of the realm name.
+			tenant, _ := extractTenant(token.Issuer)
 
 			rc := appcontext.RequestContext{Organization: org, User: user, IDMTenant: tenant}
 			ctx = appcontext.WithRequestContext(ctx, rc)
