@@ -32,6 +32,8 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"google.golang.org/grpc"
+
 	"go.platform-mesh.io/golang-commons/logger/testlogger"
 	pmmw "go.platform-mesh.io/golang-commons/middleware"
 	fgaclient "go.platform-mesh.io/search-service/internal/clients/fga"
@@ -39,7 +41,7 @@ import (
 	"go.platform-mesh.io/search-service/internal/config"
 	appcontext "go.platform-mesh.io/search-service/internal/context"
 	"go.platform-mesh.io/search-service/internal/service/search"
-	"google.golang.org/grpc"
+
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/client-go/rest"
 )
@@ -88,7 +90,7 @@ func TestTokenModesWithSignedTokenReview(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/clusters/root:orgs/apis/authentication.k8s.io/v1/tokenreviews" {
 			t.Errorf("unexpected review path: %s", r.URL.Path)
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		reviews.Add(1)
@@ -99,7 +101,7 @@ func TestTokenModesWithSignedTokenReview(t *testing.T) {
 		var review authenticationv1.TokenReview
 		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
 			t.Error("decode TokenReview failed")
-			w.WriteHeader(400)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		signed, err := josejwt.ParseSigned(review.Spec.Token, []jose.SignatureAlgorithm{jose.RS256})
@@ -108,8 +110,8 @@ func TestTokenModesWithSignedTokenReview(t *testing.T) {
 		valid = valid && claims.Validate(josejwt.Expected{Time: time.Now()}) == nil
 		valid = valid && (claims.Issuer == issuer || claims.Issuer == issuer+"/realms/alpha")
 		valid = valid && claims.Audience.Contains("alpha-portal")
-		review.TypeMeta.APIVersion = "authentication.k8s.io/v1"
-		review.TypeMeta.Kind = "TokenReview"
+		review.APIVersion = "authentication.k8s.io/v1"
+		review.Kind = "TokenReview"
 		review.Spec.Token = ""
 		review.Status.Authenticated = valid
 		w.Header().Set("Content-Type", "application/json")
@@ -203,10 +205,10 @@ func TestTokenModesWithSignedTokenReview(t *testing.T) {
 				if err != nil || len(result.Allowed) != 2 || !result.Allowed[0] || result.Allowed[1] || result.Denied != 1 {
 					t.Fatalf("FGA filtering failed: %+v, %v", result, err)
 				}
-				w.WriteHeader(204)
+				w.WriteHeader(http.StatusNoContent)
 			})
 			handler := pmmw.StoreWebToken()(pmmw.StoreAuthHeader()(mw.SetRequestContext()(next)))
-			req := httptest.NewRequest("GET", "/rest/v1/search", nil)
+			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search", nil)
 			req.Host = tc.org + ".platform-mesh.example.org:8443"
 			req.Header.Set("Authorization", "Bearer "+raw)
 			if tc.malformedBearer {
