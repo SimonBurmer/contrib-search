@@ -391,17 +391,6 @@ func (s *Service) ListResources(ctx context.Context, req SearchResourcesRequest)
 	if org == "" {
 		return SearchResourcesResponse{}, fmt.Errorf("%w: organization is required", ErrInvalidRequest)
 	}
-	user := strings.TrimSpace(req.User)
-	if user == "" {
-		return SearchResourcesResponse{}, fmt.Errorf("%w: user is required", ErrInvalidRequest)
-	}
-	accounts, err := s.authorizer.ListAccessibleAccounts(ctx, org, user, "")
-	if err != nil {
-		return SearchResourcesResponse{}, backendErr(ErrAuthzBackend, "list accessible accounts", err)
-	}
-	if len(accounts) == 0 {
-		return SearchResourcesResponse{}, ErrForbidden
-	}
 
 	refs, err := s.resolver.ListIndices(ctx, org)
 	if err != nil {

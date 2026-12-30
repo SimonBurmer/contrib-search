@@ -52,11 +52,6 @@ var serverCmd = &cobra.Command{
 		ctx, _, shutdown := pmcontext.StartContext(log, serviceCfg, defaultCfg.ShutdownTimeout)
 		defer shutdown()
 
-		bindings, err := serviceCfg.ParseOrganizationTokenBindings()
-		if err != nil {
-			log.Fatal().Err(err).Msg("invalid organization token bindings")
-		}
-
 		restCfg, err := loadRestConfig(defaultCfg.Kubeconfig)
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to load kube config")
@@ -112,7 +107,7 @@ var serverCmd = &cobra.Command{
 		)
 
 		mws := cmw.CreateMiddleware(log, true)
-		orgCtxMW := lmw.NewOrgContextMiddleware(orgValidator, defaultCfg.IsLocal, serviceCfg.LocalDevelopmentOrg, serviceCfg.UserClaim, bindings...)
+		orgCtxMW := lmw.NewOrgContextMiddleware(orgValidator, defaultCfg.IsLocal, serviceCfg.LocalDevelopmentOrg, serviceCfg.UserClaim, serviceCfg.FeatureDisableKeycloak)
 		mws = append(mws, orgCtxMW.SetRequestContext())
 
 		r := router.CreateRouter(svc, mws)

@@ -146,7 +146,6 @@ func CreateRouter(svc SearchService, mws []func(http.Handler) http.Handler) *chi
 
 		resp, err := svc.ListResources(r.Context(), search.SearchResourcesRequest{
 			Organization: rc.Organization,
-			User:         rc.User,
 		})
 		if err != nil {
 			handleError(w, r, rc, err)

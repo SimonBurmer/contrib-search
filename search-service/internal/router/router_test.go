@@ -374,7 +374,7 @@ func TestCreateRouterResourcesEndpoint(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
-	if svc.lastResReq.Organization != "acme" || svc.lastResReq.User != "alice@example.com" {
+	if svc.lastResReq.Organization != "acme" {
 		t.Fatalf("unexpected request: %+v", svc.lastResReq)
 	}
 }

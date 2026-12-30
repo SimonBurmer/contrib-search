@@ -21,12 +21,10 @@ import (
 	"net"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 
 	pmcontext "go.platform-mesh.io/golang-commons/context"
 	"go.platform-mesh.io/golang-commons/logger"
-	"go.platform-mesh.io/search-service/internal/config"
 	appcontext "go.platform-mesh.io/search-service/internal/context"
 	"go.platform-mesh.io/search-service/internal/httperr"
 	"go.platform-mesh.io/search-service/internal/service/search"
@@ -41,10 +39,11 @@ type OrgContextMiddleware struct {
 	localDevelopment bool
 	localOrg         string
 	userClaim        string
-	bindings         []config.OrganizationTokenBinding
+
+	featureDisableKeycloak bool
 }
 
-func NewOrgContextMiddleware(validator search.OrgAccessValidator, localDevelopment bool, localOrg, userClaim string, bindings ...config.OrganizationTokenBinding) *OrgContextMiddleware {
+func NewOrgContextMiddleware(validator search.OrgAccessValidator, localDevelopment bool, localOrg, userClaim string, featureDisableKeycloak bool) *OrgContextMiddleware {
 	localOrg = strings.TrimSpace(localOrg)
 	if localOrg == "" {
 		localOrg = defaultLocalDevelopmentOrg
@@ -54,7 +53,8 @@ func NewOrgContextMiddleware(validator search.OrgAccessValidator, localDevelopme
 		localDevelopment: localDevelopment,
 		localOrg:         localOrg,
 		userClaim:        strings.TrimSpace(userClaim),
-		bindings:         slices.Clone(bindings),
+
+		featureDisableKeycloak: featureDisableKeycloak,
 	}
 }
 
@@ -105,10 +105,6 @@ func (o *OrgContextMiddleware) SetRequestContext() func(http.Handler) http.Handl
 					httperr.Write(w, r, httperr.AuthenticationRequired)
 					return
 				}
-				if !o.tokenAllowsOrganization(token.Issuer, token.Audiences, org) {
-					httperr.Write(w, r, httperr.AccessDenied)
-					return
-				}
 			}
 
 			user, found := token.Claims.String(o.userClaim)
@@ -118,33 +114,20 @@ func (o *OrgContextMiddleware) SetRequestContext() func(http.Handler) http.Handl
 				return
 			}
 
-			// Realm metadata is optional for external OIDC providers.
-			// Token validation and authorization are independent of the realm name.
-			tenant, _ := extractTenant(token.Issuer)
+			var tenant string
+			if !o.featureDisableKeycloak {
+				tenant, err = extractTenant(token.Issuer)
+				if err != nil {
+					httperr.Write(w, r, httperr.AuthenticationRequired)
+					return
+				}
+			}
 
 			rc := appcontext.RequestContext{Organization: org, User: user, IDMTenant: tenant}
 			ctx = appcontext.WithRequestContext(ctx, rc)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-}
-
-func (o *OrgContextMiddleware) tokenAllowsOrganization(issuer string, audiences []string, org string) bool {
-	if issuer == "" || len(audiences) == 0 || org == "" {
-		return false
-	}
-	if len(o.bindings) == 0 {
-		// Without explicit bindings, only an organization-matching realm is accepted.
-		// External providers require an explicit issuer/audience binding.
-		realm, err := extractTenant(issuer)
-		return err == nil && realm == org
-	}
-	for _, binding := range o.bindings {
-		if binding.Issuer == issuer && binding.Organization == org && binding.Audience != "" && slices.Contains(audiences, binding.Audience) {
-			return true
-		}
-	}
-	return false
 }
 
 func extractSubdomain(host string) string {

@@ -25,8 +25,8 @@ logLevel: info
 # -- JWT claim used as the OpenFGA user. Must match the Security Operator setting.
 userClaim: email
 
-# -- Explicit signed issuer/audience bindings to PM organization names. Required for external OIDC providers.
-organizationTokenBindings: []
+# -- Use external OIDC without Keycloak realm metadata. KCP must already trust the provider.
+featureDisableKeycloak: false
 
 service:
   port: 8080

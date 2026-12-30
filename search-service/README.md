@@ -17,61 +17,27 @@ The service is organization-aware and derives org context from the request host.
   - `GET /rest/v1/search/filter-values`
 - Free-text search in OpenSearch with cursor and page-based pagination
 - OpenFGA post-filtering (`relation=get`) with fail-closed behavior for incomplete auth context
-- Organization context with KCP token authentication and explicit token-to-org binding
+- Org-aware context + kcp token/org access pre-check
 - SearchIndex-driven resource/field metadata:
   - `defaultFields` drive searchable fields
   - `filterableFields` drive exact-match filters
   - `semanticFields` drive semantic search when `mode=semantic`
 - Health endpoints: `/healthz`, `/readyz`
 
-## Organization token bindings
-
-Outside local development, KCP TokenReview authenticates the bearer token before the service
-matches its signed issuer and audience to the organization selected by the request host.
-TokenReview authenticates the token; it does not establish membership of the requested organization.
-OpenFGA account access and per-result permissions are separate, necessary checks.
-
-For an external OIDC provider, configure `organizationTokenBindings` in the Helm values:
-
-```yaml
-organizationTokenBindings:
-  - issuer: https://identity.example.org
-    audience: alpha-portal
-    organization: alpha
-  - issuer: https://identity.example.org
-    audience: beta-portal
-    organization: beta
-```
-
-The equivalent service flag is `--organization-token-bindings` with a JSON array of objects
-containing the string fields `issuer`, `audience`, and `organization`. Each binding permits
-one exact issuer/audience pair for one PM organization workspace name. A token for
-`alpha-portal` can search on the `alpha` host, but cannot select `beta` by changing the host.
-A token with multiple audiences permits only organizations explicitly bound to those audiences.
-Missing or unmatched external-provider bindings deny access, even if the caller has FGA grants.
-The issuer identifies an identity provider; it is not itself a PM organization.
-
-When no bindings are configured, realm-based providers remain supported only when the
-authenticated token's `/realms/<realm>` value exactly equals the requested organization.
-Configure explicit bindings when realm and organization names differ. Once bindings are
-configured, all providers must match them; there is no realm fallback.
-
-KCP must already trust and validate the signatures and audiences of every configured provider
-at the configured TokenReview workspace. These bindings do not configure KCP authentication
-or enforce isolation for direct KCP API access. The configured user claim must match the
-identity used by the organization's OpenFGA store.
-
-SearchIndex lookups, including unlabeled fallbacks, retain only indices for the resolved
-organization cluster ID. Explicit organization IDs and concrete index names must match that
-organization; legacy indices named exactly by its cluster ID remain supported. Resource
-metadata requires caller account access and uses the same index scope.
-
-`localDevelopment.enabled: true` pins requests to `localDevelopment.organization` and skips
-TokenReview and token-to-organization binding. Use it only for development; successful local
-requests do not verify the production authentication or organization boundary.
-
-
 ## API
+
+### External OIDC mode
+
+Set `--feature-disable-keycloak=true` to accept tokens without Keycloak realm metadata. In Helm, set
+`featureDisableKeycloak: true` (default: `false`). The default preserves the required
+`/realms/<realm>` issuer format and stores the realm as tenant metadata. External
+mode leaves tenant metadata empty; organization selection still uses the request host
+or the existing local-development configuration.
+
+KCP must already trust the external provider at the configured TokenReview workspace.
+The switch does not configure issuer or audience trust: non-local requests still require
+successful KCP TokenReview, and OpenFGA still filters results using the configured user
+claim. It does not establish per-organization issuer isolation.
 
 ### Search endpoint
 
@@ -143,7 +109,7 @@ Response shape:
 
 `GET /rest/v1/search/resources`
 
-Requires OpenFGA account access for the caller and returns searchable resources for that organization with:
+Returns all searchable resources for the org with:
 
 - `resource`
 - `defaultFields`
@@ -279,7 +245,6 @@ Main runtime flags (with defaults):
 
 - `--port` (default: `8080`)
 - `--user-claim` (default: `email`) JWT claim used as the OpenFGA user; must match the Security Operator setting
-- `--organization-token-bindings` (default: empty) JSON configuration described in [Organization token bindings](#organization-token-bindings)
 - `--opensearch-url` (default: `http://opensearch.platform-mesh-system.svc.cluster.local:9200`)
 - `--opensearch-username` (default: value of env `OPENSEARCH_USERNAME`)
 - `--opensearch-password` (default: value of env `OPENSEARCH_PASSWORD`)
@@ -312,7 +277,7 @@ go test ./...
 ## Security Notes
 
 - With `--is-local=false`, every search API request requires a valid bearer JWT. Missing, malformed, expired, or otherwise invalid tokens return `401 Unauthorized`.
-- JWT signature and standard claims validation is delegated to KCP TokenReview at `--searchindex-token-review-workspace-path` (default `root:orgs`); authentication errors fail closed. See [Organization token bindings](#organization-token-bindings) for the separate organization check.
+- JWT signature and standard claims validation is delegated to KCP TokenReview at `--searchindex-token-review-workspace-path` (default: `root:orgs`); result authorization remains enforced by OpenFGA.
 - The service uses the exact JWT claim configured by `--user-claim` as the OpenFGA user and rejects requests when that claim is missing, blank, or not a string.
 - `--user-claim` must match the Security Operator setting so Search and Kubernetes authorization identify the caller consistently.
 - With `--is-local=true`, the service only parses JWT claims and intentionally skips kcp validation. Never enable this mode in production.

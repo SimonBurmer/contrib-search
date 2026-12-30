@@ -5,14 +5,17 @@ tests:
   - it: service matches the snapshot
     asserts:
       - matchSnapshot: {}
-  - it: renders explicit token bindings as one JSON argument
+  - it: enables external OIDC mode
     template: templates/deployment.yaml
     set:
-      organizationTokenBindings:
-        - issuer: https://identity.example.org
-          audience: alpha-portal
-          organization: alpha
+      featureDisableKeycloak: true
     asserts:
       - contains:
           path: spec.template.spec.containers[0].args
-          content: '--organization-token-bindings=[{"audience":"alpha-portal","issuer":"https://identity.example.org","organization":"alpha"}]'
+          content: --feature-disable-keycloak=true
+  - it: defaults to legacy Keycloak mode
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --feature-disable-keycloak=false

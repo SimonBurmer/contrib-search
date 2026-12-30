@@ -17,9 +17,6 @@ limitations under the License.
 package config
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -28,14 +25,6 @@ import (
 )
 
 const defaultUserClaim = "email"
-
-// OrganizationTokenBinding grants an issuer/audience pair access to one organization.
-// OpenFGA must still authorize the caller's accounts and search results.
-type OrganizationTokenBinding struct {
-	Issuer       string `json:"issuer"`
-	Audience     string `json:"audience"`
-	Organization string `json:"organization"`
-}
 
 type OpenSearchConfig struct {
 	URL      string
@@ -70,15 +59,16 @@ type SearchConfig struct {
 }
 
 type ServiceConfig struct {
-	Port                      int
-	LocalDevelopmentOrg       string
-	UserClaim                 string
-	OrganizationTokenBindings string
-	BatchSize                 int
-	OpenSearch                OpenSearchConfig
-	OpenFGA                   OpenFGAConfig
-	SearchIndex               SearchIndexConfig
-	Search                    SearchConfig
+	Port                int
+	LocalDevelopmentOrg string
+	UserClaim           string
+	BatchSize           int
+	OpenSearch          OpenSearchConfig
+	OpenFGA             OpenFGAConfig
+	SearchIndex         SearchIndexConfig
+	Search              SearchConfig
+
+	FeatureDisableKeycloak bool
 }
 
 func NewServiceConfig() *ServiceConfig {
@@ -119,10 +109,10 @@ func NewServiceConfig() *ServiceConfig {
 }
 
 func (c *ServiceConfig) AddFlags(fs *pflag.FlagSet) {
+	fs.BoolVar(&c.FeatureDisableKeycloak, "feature-disable-keycloak", c.FeatureDisableKeycloak, "Use external OIDC without Keycloak realm metadata; KCP must already trust the provider")
 	fs.IntVar(&c.Port, "port", c.Port, "Set the service port")
 	fs.StringVar(&c.LocalDevelopmentOrg, "local-development-org", c.LocalDevelopmentOrg, "Organization to use when request host is localhost")
 	fs.StringVar(&c.UserClaim, "user-claim", c.UserClaim, "Set the ID token claim used as the OpenFGA user")
-	fs.StringVar(&c.OrganizationTokenBindings, "organization-token-bindings", c.OrganizationTokenBindings, "JSON array of explicit issuer, audience, organization bindings; required for external OIDC providers")
 
 	fs.StringVar(&c.OpenSearch.URL, "opensearch-url", c.OpenSearch.URL, "Set OpenSearch URL")
 	fs.StringVar(&c.OpenSearch.Username, "opensearch-username", c.OpenSearch.Username, "Set OpenSearch username")
@@ -148,31 +138,6 @@ func (c *ServiceConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&c.Search.FetchBatchSize, "search-fetch-batch-size", c.Search.FetchBatchSize, "Batch size for OpenSearch fetches")
 	fs.IntVar(&c.Search.MaxScannedHits, "search-max-scanned-hits", c.Search.MaxScannedHits, "Maximum raw hits scanned per request")
 	fs.Float64Var(&c.Search.SemanticMinScore, "search-semantic-min-score", c.Search.SemanticMinScore, "Minimum score threshold for semantic search results")
-}
-
-// ParseOrganizationTokenBindings validates the configured token-to-organization bindings.
-func (c *ServiceConfig) ParseOrganizationTokenBindings() ([]OrganizationTokenBinding, error) {
-	if strings.TrimSpace(c.OrganizationTokenBindings) == "" {
-		return nil, nil
-	}
-	var bindings []OrganizationTokenBinding
-	decoder := json.NewDecoder(strings.NewReader(c.OrganizationTokenBindings))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&bindings); err != nil {
-		return nil, fmt.Errorf("decode organization token bindings: %w", err)
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("organization token bindings must contain a single JSON array")
-	}
-	for _, binding := range bindings {
-		if strings.TrimSpace(binding.Issuer) == "" || strings.TrimSpace(binding.Audience) == "" || strings.TrimSpace(binding.Organization) == "" {
-			return nil, fmt.Errorf("organization token bindings require issuer, audience and organization")
-		}
-		if binding.Issuer != strings.TrimSpace(binding.Issuer) || binding.Audience != strings.TrimSpace(binding.Audience) || binding.Organization != strings.TrimSpace(binding.Organization) {
-			return nil, fmt.Errorf("organization token bindings must not contain surrounding whitespace")
-		}
-	}
-	return bindings, nil
 }
 
 func localDevelopmentOrgFromEnv() string {
