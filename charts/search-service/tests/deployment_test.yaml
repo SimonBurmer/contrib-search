@@ -5,7 +5,7 @@ tests:
   - it: service matches the snapshot
     asserts:
       - matchSnapshot: {}
-  - it: enables external OIDC mode
+  - it: passes the Keycloak realm metadata bypass flag for external OIDC
     template: templates/deployment.yaml
     set:
       featureDisableKeycloak: true
@@ -13,7 +13,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --feature-disable-keycloak=true
-  - it: defaults to legacy Keycloak mode
+  - it: requires Keycloak realm metadata by default
     template: templates/deployment.yaml
     asserts:
       - contains:

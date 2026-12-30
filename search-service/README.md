@@ -26,12 +26,12 @@ The service is organization-aware and derives org context from the request host.
 
 ## API
 
-### External OIDC mode
+### External OIDC without Keycloak realm metadata
 
 Set `--feature-disable-keycloak=true` to accept tokens without Keycloak realm metadata. In Helm, set
-`featureDisableKeycloak: true` (default: `false`). The default preserves the required
-`/realms/<realm>` issuer format and stores the realm as tenant metadata. External
-mode leaves tenant metadata empty; organization selection still uses the request host
+`featureDisableKeycloak: true` (default: `false`). With the flag set to false, the service requires the
+`/realms/<realm>` issuer format and stores the realm as tenant metadata. With the flag
+set to true, tenant metadata stays empty; organization selection still uses the request host
 or the existing local-development configuration.
 
 KCP must already trust the external provider at the configured TokenReview workspace.

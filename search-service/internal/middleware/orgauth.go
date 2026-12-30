@@ -30,7 +30,7 @@ import (
 	"go.platform-mesh.io/search-service/internal/service/search"
 )
 
-var issuerRegex = regexp.MustCompile(`^.*/realms/(.*?)/?$`)
+var keycloakRealmIssuerRegex = regexp.MustCompile(`^.*/realms/(.*?)/?$`)
 
 const defaultLocalDevelopmentOrg = "local"
 
@@ -74,7 +74,7 @@ func (o *OrgContextMiddleware) SetRequestContext() func(http.Handler) http.Handl
 				org = o.localOrg
 			}
 
-			token, err := pmcontext.GetWebTokenFromContext(ctx)
+			webToken, err := pmcontext.GetWebTokenFromContext(ctx)
 			if err != nil {
 				httperr.Write(w, r, httperr.AuthenticationRequired)
 				return
@@ -107,23 +107,23 @@ func (o *OrgContextMiddleware) SetRequestContext() func(http.Handler) http.Handl
 				}
 			}
 
-			user, found := token.Claims.String(o.userClaim)
+			user, found := webToken.Claims.String(o.userClaim)
 			user = strings.TrimSpace(user)
 			if !found || user == "" {
 				httperr.Write(w, r, httperr.AuthenticationRequired)
 				return
 			}
 
-			var tenant string
+			var keycloakRealm string
 			if !o.featureDisableKeycloak {
-				tenant, err = extractTenant(token.Issuer)
+				keycloakRealm, err = extractKeycloakRealm(webToken.Issuer)
 				if err != nil {
 					httperr.Write(w, r, httperr.AuthenticationRequired)
 					return
 				}
 			}
 
-			rc := appcontext.RequestContext{Organization: org, User: user, IDMTenant: tenant}
+			rc := appcontext.RequestContext{Organization: org, User: user, IDMTenant: keycloakRealm}
 			ctx = appcontext.WithRequestContext(ctx, rc)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -156,8 +156,8 @@ func normalizeBearerAuthHeader(header string) (string, error) {
 	return "Bearer " + parts[1], nil
 }
 
-func extractTenant(issuer string) (string, error) {
-	match := issuerRegex.FindStringSubmatch(issuer)
+func extractKeycloakRealm(issuer string) (string, error) {
+	match := keycloakRealmIssuerRegex.FindStringSubmatch(issuer)
 	if len(match) < 2 || match[1] == "" {
 		return "", fmt.Errorf("invalid issuer")
 	}

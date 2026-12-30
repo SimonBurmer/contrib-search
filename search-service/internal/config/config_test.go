@@ -24,13 +24,13 @@ import (
 
 func TestFeatureDisableKeycloakConfiguration(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		args []string
-		want bool
+		name                 string
+		args                 []string
+		wantKeycloakDisabled bool
 	}{
-		{name: "legacy default"},
-		{name: "external", args: []string{"--feature-disable-keycloak"}, want: true},
-		{name: "explicit legacy", args: []string{"--feature-disable-keycloak=false"}},
+		{name: "keycloak_enabled_by_default"},
+		{name: "keycloak_disabled_external_oidc", args: []string{"--feature-disable-keycloak"}, wantKeycloakDisabled: true},
+		{name: "keycloak_enabled_explicitly", args: []string{"--feature-disable-keycloak=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := NewServiceConfig()
@@ -39,8 +39,8 @@ func TestFeatureDisableKeycloakConfiguration(t *testing.T) {
 			if err := flags.Parse(tc.args); err != nil {
 				t.Fatal(err)
 			}
-			if cfg.FeatureDisableKeycloak != tc.want {
-				t.Fatalf("external mode=%v, want %v", cfg.FeatureDisableKeycloak, tc.want)
+			if cfg.FeatureDisableKeycloak != tc.wantKeycloakDisabled {
+				t.Fatalf("FeatureDisableKeycloak=%v, want %v", cfg.FeatureDisableKeycloak, tc.wantKeycloakDisabled)
 			}
 		})
 	}

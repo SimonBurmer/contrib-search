@@ -38,7 +38,7 @@ import (
 
 var testJWTSigningKey = []byte("0123456789abcdef0123456789abcdef")
 
-type fakeOrgValidator struct {
+type fakeOrgAccessValidator struct {
 	valid bool
 	err   error
 	org   string
@@ -46,25 +46,25 @@ type fakeOrgValidator struct {
 	calls int
 }
 
-func (f *fakeOrgValidator) ValidateTokenForOrg(_ context.Context, authHeader, org string) (bool, error) {
+func (f *fakeOrgAccessValidator) ValidateTokenForOrg(_ context.Context, authHeader, org string) (bool, error) {
 	f.calls++
 	f.org = org
 	f.auth = authHeader
 	return f.valid, f.err
 }
 
-func newWebToken(t *testing.T, claims map[string]any) pmjwt.WebToken {
+func signedWebTokenFromClaims(t *testing.T, claims map[string]any) pmjwt.WebToken {
 	t.Helper()
 
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: testJWTSigningKey}, nil)
 	if err != nil {
 		t.Fatalf("create JWT signer: %v", err)
 	}
-	token, err := josejwt.Signed(signer).Claims(claims).Serialize()
+	signedJWT, err := josejwt.Signed(signer).Claims(claims).Serialize()
 	if err != nil {
 		t.Fatalf("sign JWT: %v", err)
 	}
-	webToken, err := pmjwt.New(token, []jose.SignatureAlgorithm{jose.HS256})
+	webToken, err := pmjwt.New(signedJWT, []jose.SignatureAlgorithm{jose.HS256})
 	if err != nil {
 		t.Fatalf("parse JWT: %v", err)
 	}
@@ -85,14 +85,14 @@ func TestSetRequestContextUsesConfiguredUserClaim(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			validator := &fakeOrgValidator{valid: true}
+			validator := &fakeOrgAccessValidator{valid: true}
 			mw := NewOrgContextMiddleware(validator, false, "local", tt.userClaim, false)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 			req.Host = "acme.platform-mesh.io:8443"
 
 			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 				"iss":                "https://idp.example.org/auth/realms/acme-tenant",
 				"sub":                "subject-user",
 				"email":              "user@example.org",
@@ -134,18 +134,18 @@ func TestSetRequestContextUsesConfiguredUserClaim(t *testing.T) {
 	}
 }
 
-func TestSetRequestContextWithoutKeycloakUsesHostAndConfiguredUser(t *testing.T) {
+func TestSetRequestContextWithKeycloakDisabledUsesHostAndConfiguredUserWithoutRealmMetadata(t *testing.T) {
 	for name, issuer := range map[string]string{
-		"external issuer":     "https://identity.example.org",
-		"realm-shaped issuer": "https://identity.example.org/realms/acme-tenant",
+		"issuer_without_keycloak_realm_path": "https://identity.example.org",
+		"issuer_with_keycloak_realm_path":    "https://identity.example.org/realms/acme-tenant",
 	} {
 		t.Run(name, func(t *testing.T) {
-			validator := &fakeOrgValidator{valid: true}
+			validator := &fakeOrgAccessValidator{valid: true}
 			mw := NewOrgContextMiddleware(validator, false, "local", "preferred_username", true)
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 			req.Host = "acme.platform-mesh.io:8443"
 			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), " bEaReR\tabc  ")
-			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 				"iss": issuer, "preferred_username": "  configured-user  ",
 			}))
 			req = req.WithContext(ctx)
@@ -201,13 +201,13 @@ func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) 
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			validator := &fakeOrgValidator{valid: false}
+			validator := &fakeOrgAccessValidator{valid: false}
 			mw := NewOrgContextMiddleware(validator, true, "local", tt.userClaim, false)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 			req.Host = "localhost:8443"
 			tt.claims["iss"] = "https://idp.example.org/auth/realms/acme-tenant"
-			ctx := context.WithValue(req.Context(), keys.WebTokenCtxKey, newWebToken(t, tt.claims))
+			ctx := context.WithValue(req.Context(), keys.WebTokenCtxKey, signedWebTokenFromClaims(t, tt.claims))
 			req = req.WithContext(ctx)
 
 			rr := httptest.NewRecorder()
@@ -222,10 +222,10 @@ func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) 
 	}
 }
 
-func TestSetRequestContextReturns401WhenJWTValidationFails(t *testing.T) {
-	for name, featureDisableKeycloak := range map[string]bool{"legacy": false, "external": true} {
+func TestSetRequestContextReturns401WhenOrgTokenValidationFails(t *testing.T) {
+	for name, featureDisableKeycloak := range map[string]bool{"keycloak_enabled": false, "keycloak_disabled_external_oidc": true} {
 		t.Run(name, func(t *testing.T) {
-			validator := &fakeOrgValidator{valid: false}
+			validator := &fakeOrgAccessValidator{valid: false}
 			mw := NewOrgContextMiddleware(validator, false, "local", "email", featureDisableKeycloak)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
@@ -255,9 +255,9 @@ func TestSetRequestContextReturns401WhenJWTValidationFails(t *testing.T) {
 }
 
 func TestSetRequestContextReturns500OnValidatorError(t *testing.T) {
-	for name, featureDisableKeycloak := range map[string]bool{"legacy": false, "external": true} {
+	for name, featureDisableKeycloak := range map[string]bool{"keycloak_enabled": false, "keycloak_disabled_external_oidc": true} {
 		t.Run(name, func(t *testing.T) {
-			validator := &fakeOrgValidator{err: errors.New("boom")}
+			validator := &fakeOrgAccessValidator{err: errors.New("boom")}
 			mw := NewOrgContextMiddleware(validator, false, "local", "email", featureDisableKeycloak)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
@@ -286,8 +286,8 @@ func TestSetRequestContextReturns500OnValidatorError(t *testing.T) {
 	}
 }
 
-func TestSetRequestContextReturns401ForInvalidTokenContext(t *testing.T) {
-	validator := &fakeOrgValidator{valid: true}
+func TestSetRequestContextReturns401ForMissingParsedWebToken(t *testing.T) {
+	validator := &fakeOrgAccessValidator{valid: true}
 	mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
@@ -318,7 +318,7 @@ func TestSetRequestContextReturns401ForMissingOrUnparseableJWT(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			validator := &fakeOrgValidator{valid: true}
+			validator := &fakeOrgAccessValidator{valid: true}
 			mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
 			handler := pmmw.StoreWebToken()(pmmw.StoreAuthHeader()(mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatalf("next handler must not be called")
@@ -343,14 +343,14 @@ func TestSetRequestContextReturns401ForMissingOrUnparseableJWT(t *testing.T) {
 	}
 }
 
-func TestSetRequestContextReturns401ForInvalidIssuer(t *testing.T) {
-	validator := &fakeOrgValidator{valid: true}
+func TestSetRequestContextWithKeycloakEnabledReturns401ForIssuerWithoutRealmPath(t *testing.T) {
+	validator := &fakeOrgAccessValidator{valid: true}
 	mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "acme.platform-mesh.io"
 	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 		"iss":   "https://idp.example.org/no-realms-segment",
 		"email": "user@example.org",
 	}))
@@ -367,14 +367,14 @@ func TestSetRequestContextReturns401ForInvalidIssuer(t *testing.T) {
 }
 
 func TestSetRequestContextLocalhostUsesHostOrgAndValidatesJWT(t *testing.T) {
-	validator := &fakeOrgValidator{valid: true}
+	validator := &fakeOrgAccessValidator{valid: true}
 	mw := NewOrgContextMiddleware(validator, false, "local-org-test", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "localhost:8443"
 
 	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "bearer\tabc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 		"iss":   "https://idp.example.org/auth/realms/acme-tenant",
 		"email": "user@example.org",
 	}))
@@ -403,14 +403,14 @@ func TestSetRequestContextLocalhostUsesHostOrgAndValidatesJWT(t *testing.T) {
 }
 
 func TestSetRequestContextBypassesJWTValidationAndUsesConfiguredOrgInLocalDevelopmentMode(t *testing.T) {
-	validator := &fakeOrgValidator{valid: false}
+	validator := &fakeOrgAccessValidator{valid: false}
 	mw := NewOrgContextMiddleware(validator, true, "local-org-test", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "search.portal.localhost"
 
 	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 		"iss":   "https://idp.example.org/auth/realms/acme-tenant",
 		"email": "user@example.org",
 	}))
@@ -439,7 +439,7 @@ func TestSetRequestContextBypassesJWTValidationAndUsesConfiguredOrgInLocalDevelo
 }
 
 func TestSetRequestContextReturns401ForMalformedAuthorizationHeader(t *testing.T) {
-	validator := &fakeOrgValidator{valid: true}
+	validator := &fakeOrgAccessValidator{valid: true}
 	mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
@@ -468,14 +468,14 @@ func TestSetRequestContextReturns401ForMalformedAuthorizationHeader(t *testing.T
 }
 
 func TestNewOrgContextMiddlewareFallsBackToDefaultLocalOrg(t *testing.T) {
-	validator := &fakeOrgValidator{valid: false}
+	validator := &fakeOrgAccessValidator{valid: false}
 	mw := NewOrgContextMiddleware(validator, true, "", "email", false)
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "localhost:8443"
 
 	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, map[string]any{
 		"iss":   "https://idp.example.org/auth/realms/acme-tenant",
 		"email": "user@example.org",
 	}))
@@ -506,7 +506,7 @@ func TestNewOrgContextMiddlewareFallsBackToDefaultLocalOrg(t *testing.T) {
 // The middleware rejects before the router runs, so it has to emit the same
 // problem details the handlers do rather than net/http's text/plain default.
 func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
-	validToken := map[string]any{
+	validKeycloakClaims := map[string]any{
 		"iss":   "https://idp.example.org/auth/realms/acme-tenant",
 		"email": "user@example.org",
 	}
@@ -516,46 +516,46 @@ func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
 		host      string
 		authHdr   string
 		claims    map[string]any
-		validator *fakeOrgValidator
+		validator *fakeOrgAccessValidator
 		status    int
 		category  httperr.Category
 		problem   string
 	}{
 		{
 			name: "missing org subdomain", host: ".platform-mesh.io:8443", authHdr: "Bearer abc",
-			claims: validToken, validator: &fakeOrgValidator{valid: true},
+			claims: validKeycloakClaims, validator: &fakeOrgAccessValidator{valid: true},
 			status: http.StatusUnauthorized, category: httperr.CategoryAuthentication,
 			problem: "authentication-required",
 		},
 		{
 			name: "malformed authorization header", host: "acme.platform-mesh.io:8443", authHdr: "Basic abc",
-			claims: validToken, validator: &fakeOrgValidator{valid: true},
+			claims: validKeycloakClaims, validator: &fakeOrgAccessValidator{valid: true},
 			status: http.StatusUnauthorized, category: httperr.CategoryAuthentication,
 			problem: "authentication-required",
 		},
 		{
 			name: "token rejected for org", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
-			claims: validToken, validator: &fakeOrgValidator{valid: false},
+			claims: validKeycloakClaims, validator: &fakeOrgAccessValidator{valid: false},
 			status: http.StatusUnauthorized, category: httperr.CategoryAuthentication,
 			problem: "authentication-required",
 		},
 		{
 			name: "user claim missing", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
 			claims:    map[string]any{"iss": "https://idp.example.org/auth/realms/acme-tenant"},
-			validator: &fakeOrgValidator{valid: true},
+			validator: &fakeOrgAccessValidator{valid: true},
 			status:    http.StatusUnauthorized, category: httperr.CategoryAuthentication,
 			problem: "authentication-required",
 		},
 		{
 			name: "issuer without realm", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
 			claims:    map[string]any{"iss": "https://idp.example.org", "email": "user@example.org"},
-			validator: &fakeOrgValidator{valid: true},
+			validator: &fakeOrgAccessValidator{valid: true},
 			status:    http.StatusUnauthorized, category: httperr.CategoryAuthentication,
 			problem: "authentication-required",
 		},
 		{
 			name: "validator failure", host: "acme.platform-mesh.io:8443", authHdr: "Bearer abc",
-			claims: validToken, validator: &fakeOrgValidator{err: errors.New("kcp unreachable")},
+			claims: validKeycloakClaims, validator: &fakeOrgAccessValidator{err: errors.New("kcp unreachable")},
 			status: http.StatusInternalServerError, category: httperr.CategoryAuthentication,
 			problem: "authentication-unavailable",
 		},
@@ -568,7 +568,7 @@ func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=topsecretquery", nil)
 			req.Host = tt.host
 			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), tt.authHdr)
-			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, tt.claims))
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, signedWebTokenFromClaims(t, tt.claims))
 			req = req.WithContext(ctx)
 
 			rr := httptest.NewRecorder()
