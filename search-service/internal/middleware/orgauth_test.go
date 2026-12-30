@@ -134,6 +134,43 @@ func TestSetRequestContextUsesConfiguredUserClaim(t *testing.T) {
 	}
 }
 
+func TestSetRequestContextWithoutKeycloakUsesHostAndConfiguredUser(t *testing.T) {
+	for name, issuer := range map[string]string{
+		"external issuer":     "https://identity.example.org",
+		"realm-shaped issuer": "https://identity.example.org/realms/acme-tenant",
+	} {
+		t.Run(name, func(t *testing.T) {
+			validator := &fakeOrgValidator{valid: true}
+			mw := NewOrgContextMiddleware(validator, false, "local", "preferred_username", true)
+			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
+			req.Host = "acme.platform-mesh.io:8443"
+			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), " bEaReR\tabc  ")
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, newWebToken(t, map[string]any{
+				"iss": issuer, "preferred_username": "  configured-user  ",
+			}))
+			req = req.WithContext(ctx)
+			rr := httptest.NewRecorder()
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rc, err := appcontext.GetRequestContext(r.Context())
+				if err != nil {
+					t.Fatalf("request context missing: %v", err)
+				}
+				if rc.Organization != "acme" || rc.User != "configured-user" || rc.IDMTenant != "" {
+					t.Fatalf("unexpected request context: %+v", rc)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mw.SetRequestContext()(next).ServeHTTP(rr, req)
+			if rr.Code != http.StatusNoContent {
+				t.Fatalf("expected 204, got %d", rr.Code)
+			}
+			if validator.calls != 1 || validator.org != "acme" || validator.auth != "Bearer abc" {
+				t.Fatalf("unexpected validator call: calls=%d org=%q auth=%q", validator.calls, validator.org, validator.auth)
+			}
+		})
+	}
+}
+
 func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -186,55 +223,66 @@ func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) 
 }
 
 func TestSetRequestContextReturns401WhenJWTValidationFails(t *testing.T) {
-	validator := &fakeOrgValidator{valid: false}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
+	for name, featureDisableKeycloak := range map[string]bool{"legacy": false, "external": true} {
+		t.Run(name, func(t *testing.T) {
+			validator := &fakeOrgValidator{valid: false}
+			mw := NewOrgContextMiddleware(validator, false, "local", "email", featureDisableKeycloak)
 
-	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
-	req.Host = "acme.platform-mesh.io"
-	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, pmjwt.WebToken{
-		IssuerAttributes: pmjwt.IssuerAttributes{
-			Issuer:  "https://idp.example.org/auth/realms/acme-tenant",
-			Subject: "user",
-		},
-	})
-	req = req.WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
+			req.Host = "acme.platform-mesh.io"
+			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, pmjwt.WebToken{
+				IssuerAttributes: pmjwt.IssuerAttributes{
+					Issuer:  "https://idp.example.org/auth/realms/acme-tenant",
+					Subject: "user",
+				},
+			})
+			req = req.WithContext(ctx)
 
-	rr := httptest.NewRecorder()
-	mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Fatalf("next handler must not be called")
-	})).ServeHTTP(rr, req)
+			rr := httptest.NewRecorder()
+			mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatalf("next handler must not be called")
+			})).ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rr.Code)
-	}
-	if validator.calls != 1 {
-		t.Fatalf("expected validator to be called once, got %d", validator.calls)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d", rr.Code)
+			}
+			if validator.calls != 1 {
+				t.Fatalf("expected validator to be called once, got %d", validator.calls)
+			}
+		})
 	}
 }
 
 func TestSetRequestContextReturns500OnValidatorError(t *testing.T) {
-	validator := &fakeOrgValidator{err: errors.New("boom")}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email", false)
+	for name, featureDisableKeycloak := range map[string]bool{"legacy": false, "external": true} {
+		t.Run(name, func(t *testing.T) {
+			validator := &fakeOrgValidator{err: errors.New("boom")}
+			mw := NewOrgContextMiddleware(validator, false, "local", "email", featureDisableKeycloak)
 
-	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
-	req.Host = "acme.platform-mesh.io"
-	ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
-	ctx = context.WithValue(ctx, keys.WebTokenCtxKey, pmjwt.WebToken{
-		IssuerAttributes: pmjwt.IssuerAttributes{
-			Issuer:  "https://idp.example.org/auth/realms/acme-tenant",
-			Subject: "user",
-		},
-	})
-	req = req.WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
+			req.Host = "acme.platform-mesh.io"
+			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
+			ctx = context.WithValue(ctx, keys.WebTokenCtxKey, pmjwt.WebToken{
+				IssuerAttributes: pmjwt.IssuerAttributes{
+					Issuer:  "https://idp.example.org/auth/realms/acme-tenant",
+					Subject: "user",
+				},
+			})
+			req = req.WithContext(ctx)
 
-	rr := httptest.NewRecorder()
-	mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		t.Fatalf("next handler must not be called")
-	})).ServeHTTP(rr, req)
+			rr := httptest.NewRecorder()
+			mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatalf("next handler must not be called")
+			})).ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", rr.Code)
+			if rr.Code != http.StatusInternalServerError {
+				t.Fatalf("expected 500, got %d", rr.Code)
+			}
+			if validator.calls != 1 {
+				t.Fatalf("expected validator to be called once, got %d", validator.calls)
+			}
+		})
 	}
 }
 
