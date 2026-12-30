@@ -1895,7 +1895,7 @@ func TestListResourcesReturnsBothResources(t *testing.T) {
 		nil,
 		ServiceConfig{},
 	)
-	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme"})
+	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme", User: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("ListResources returned error: %v", err)
 	}
@@ -1918,7 +1918,7 @@ func TestListResourcesMergesFieldsForSameResource(t *testing.T) {
 		nil,
 		ServiceConfig{},
 	)
-	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme"})
+	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme", User: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("ListResources returned error: %v", err)
 	}
@@ -1954,7 +1954,7 @@ func TestListResourcesSkipsEmptyResource(t *testing.T) {
 		nil,
 		ServiceConfig{},
 	)
-	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme"})
+	resp, err := svc.ListResources(context.Background(), SearchResourcesRequest{Organization: "acme", User: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("ListResources returned error: %v", err)
 	}
@@ -1963,5 +1963,58 @@ func TestListResourcesSkipsEmptyResource(t *testing.T) {
 	}
 	if resp.Resources[0].Resource != "accounts" {
 		t.Fatalf("unexpected resource: %s", resp.Resources[0].Resource)
+	}
+}
+
+func TestListResourcesRequiresCallerAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, user          string
+		accounts            []string
+		backendErr, wantErr error
+	}{
+		{name: "no account access", user: "user@example.org", accounts: []string{}, wantErr: ErrForbidden},
+		{name: "missing user", wantErr: ErrInvalidRequest},
+		{name: "authorization unavailable", user: "user@example.org", backendErr: errors.New("unavailable"), wantErr: ErrAuthzBackend},
+		{name: "member can read metadata", user: "user@example.org", accounts: []string{"core_platform-mesh_io_account:cluster-alpha/alpha"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := &fakeAuthorizer{accessible: tc.accounts, accessibleErr: tc.backendErr}
+			svc := NewService(fakeResolver{index: SearchIndexRef{IndexName: "pm-cluster-alpha-accounts", Resource: "accounts", DefaultFields: []string{"privateField"}}}, &fakeSearcher{}, authorizer, nil, ServiceConfig{})
+			resp, err := svc.ListResources(t.Context(), SearchResourcesRequest{Organization: "alpha", User: tc.user})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantErr != nil && len(resp.Resources) != 0 {
+				t.Fatalf("metadata leaked: %+v", resp)
+			}
+			if tc.wantErr == nil && len(resp.Resources) != 1 {
+				t.Fatalf("missing metadata: %+v", resp)
+			}
+			if tc.user != "" && (len(authorizer.accessibleReqs) != 1 || authorizer.accessibleReqs[0].organization != "alpha" || authorizer.accessibleReqs[0].user != tc.user) {
+				t.Fatalf("incorrect caller authorization: %+v", authorizer.accessibleReqs)
+			}
+		})
+	}
+}
+
+func TestSearchDiscardsDeniedOrganizationResult(t *testing.T) {
+	searcher := &fakeSearcher{pages: []OpenSearchPage{{Hits: []OpenSearchHit{
+		{Index: "pm-cluster-alpha-accounts", ID: "alpha-item", Sort: []any{2}, Source: map[string]any{"name": "alpha item"}},
+		{Index: "pm-cluster-alpha-accounts", ID: "beta-item", Sort: []any{1}, Source: map[string]any{"name": "private beta item"}},
+	}}}}
+	authorizer := &fakeAuthorizer{
+		accessible: []string{"core_platform-mesh_io_account:cluster-alpha/alpha"},
+		results:    []AuthorizationResult{{Allowed: []bool{true, false}, Denied: 1}},
+	}
+	svc := NewService(fakeResolver{index: SearchIndexRef{IndexName: "pm-cluster-alpha-accounts", Resource: "accounts"}}, searcher, authorizer, nil, ServiceConfig{DefaultLimit: 10, FetchBatchSize: 10, MaxScannedHits: 10})
+	resp, err := svc.Search(t.Context(), SearchRequest{Organization: "alpha", User: "user@example.org", Query: "item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].ID != "alpha-item" {
+		t.Fatalf("unauthorized result returned: %+v", resp)
+	}
+	if len(searcher.reqs) != 1 || len(searcher.reqs[0].AccountFGAObjects) != 1 || searcher.reqs[0].AccountFGAObjects[0] != "core_platform-mesh_io_account:cluster-alpha/alpha" {
+		t.Fatalf("missing authorized account prefilter: %+v", searcher.reqs)
 	}
 }

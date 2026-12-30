@@ -22,6 +22,38 @@ import (
 	"github.com/spf13/pflag"
 )
 
+func TestOrganizationTokenBindingConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		wantErr     bool
+	}{
+		{name: "unconfigured"},
+		{name: "explicit bindings", value: `[{"issuer":"https://identity.example.org","audience":"alpha-portal","organization":"alpha"}]`},
+		{name: "missing audience", value: `[{"issuer":"https://identity.example.org","organization":"alpha"}]`, wantErr: true},
+		{name: "unknown field", value: `[{"issuer":"https://identity.example.org","audience":"alpha-portal","organization":"alpha","tenant":"beta"}]`, wantErr: true},
+		{name: "non-string audience", value: `[{"issuer":"https://identity.example.org","audience":["alpha-portal"],"organization":"alpha"}]`, wantErr: true},
+		{name: "whitespace", value: `[{"issuer":"https://identity.example.org","audience":"alpha-portal","organization":" alpha "}]`, wantErr: true},
+		{name: "trailing document", value: `[] []`, wantErr: true},
+		{name: "not an array", value: `{}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewServiceConfig()
+			flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			cfg.AddFlags(flags)
+			if err := flags.Parse([]string{"--organization-token-bindings=" + tc.value}); err != nil {
+				t.Fatal(err)
+			}
+			bindings, err := cfg.ParseOrganizationTokenBindings()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			if tc.name == "explicit bindings" && (len(bindings) != 1 || bindings[0].Organization != "alpha") {
+				t.Fatalf("unexpected bindings: %+v", bindings)
+			}
+		})
+	}
+}
+
 func TestUserClaimConfiguration(t *testing.T) {
 	cfg := NewServiceConfig()
 	if cfg.UserClaim != "email" {

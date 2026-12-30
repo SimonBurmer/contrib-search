@@ -59,6 +59,7 @@ type SearchHit struct {
 
 type SearchResourcesRequest struct {
 	Organization string
+	User         string
 }
 
 type SearchResource struct {

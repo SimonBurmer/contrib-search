@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,8 +33,10 @@ import (
 	"go.platform-mesh.io/golang-commons/context/keys"
 	pmjwt "go.platform-mesh.io/golang-commons/jwt"
 	pmmw "go.platform-mesh.io/golang-commons/middleware"
+	"go.platform-mesh.io/search-service/internal/config"
 	appcontext "go.platform-mesh.io/search-service/internal/context"
 	"go.platform-mesh.io/search-service/internal/httperr"
+	"go.platform-mesh.io/search-service/internal/service/search"
 )
 
 var testJWTSigningKey = []byte("0123456789abcdef0123456789abcdef")
@@ -55,6 +58,10 @@ func (f *fakeOrgValidator) ValidateTokenForOrg(_ context.Context, authHeader, or
 
 func newWebToken(t *testing.T, claims map[string]any) pmjwt.WebToken {
 	t.Helper()
+	claims = maps.Clone(claims)
+	if _, present := claims["aud"]; !present {
+		claims["aud"] = "test-portal"
+	}
 
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: testJWTSigningKey}, nil)
 	if err != nil {
@@ -86,7 +93,7 @@ func TestSetRequestContextUsesConfiguredUserClaim(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			validator := &fakeOrgValidator{valid: true}
-			mw := NewOrgContextMiddleware(validator, false, "local", tt.userClaim)
+			mw := newOrgContextMiddlewareForTest(validator, false, "local", tt.userClaim)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 			req.Host = "acme.platform-mesh.io:8443"
@@ -165,7 +172,7 @@ func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			validator := &fakeOrgValidator{valid: false}
-			mw := NewOrgContextMiddleware(validator, true, "local", tt.userClaim)
+			mw := newOrgContextMiddlewareForTest(validator, true, "local", tt.userClaim)
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 			req.Host = "localhost:8443"
@@ -187,7 +194,7 @@ func TestSetRequestContextReturns401ForInvalidConfiguredUserClaim(t *testing.T) 
 
 func TestSetRequestContextReturns401WhenJWTValidationFails(t *testing.T) {
 	validator := &fakeOrgValidator{valid: false}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email")
+	mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "acme.platform-mesh.io"
@@ -215,7 +222,7 @@ func TestSetRequestContextReturns401WhenJWTValidationFails(t *testing.T) {
 
 func TestSetRequestContextReturns500OnValidatorError(t *testing.T) {
 	validator := &fakeOrgValidator{err: errors.New("boom")}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email")
+	mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "acme.platform-mesh.io"
@@ -240,7 +247,7 @@ func TestSetRequestContextReturns500OnValidatorError(t *testing.T) {
 
 func TestSetRequestContextReturns401ForInvalidTokenContext(t *testing.T) {
 	validator := &fakeOrgValidator{valid: true}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email")
+	mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "acme.platform-mesh.io"
@@ -271,7 +278,7 @@ func TestSetRequestContextReturns401ForMissingOrUnparseableJWT(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			validator := &fakeOrgValidator{valid: true}
-			mw := NewOrgContextMiddleware(validator, false, "local", "email")
+			mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 			handler := pmmw.StoreWebToken()(pmmw.StoreAuthHeader()(mw.SetRequestContext()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatalf("next handler must not be called")
 			}))))
@@ -297,7 +304,7 @@ func TestSetRequestContextReturns401ForMissingOrUnparseableJWT(t *testing.T) {
 
 func TestSetRequestContextLocalhostUsesHostOrgAndValidatesJWT(t *testing.T) {
 	validator := &fakeOrgValidator{valid: true}
-	mw := NewOrgContextMiddleware(validator, false, "local-org-test", "email")
+	mw := newOrgContextMiddlewareForTest(validator, false, "local-org-test", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "localhost:8443"
@@ -333,7 +340,7 @@ func TestSetRequestContextLocalhostUsesHostOrgAndValidatesJWT(t *testing.T) {
 
 func TestSetRequestContextBypassesJWTValidationAndUsesConfiguredOrgInLocalDevelopmentMode(t *testing.T) {
 	validator := &fakeOrgValidator{valid: false}
-	mw := NewOrgContextMiddleware(validator, true, "local-org-test", "email")
+	mw := newOrgContextMiddlewareForTest(validator, true, "local-org-test", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "search.portal.localhost"
@@ -369,7 +376,7 @@ func TestSetRequestContextBypassesJWTValidationAndUsesConfiguredOrgInLocalDevelo
 
 func TestSetRequestContextReturns401ForMalformedAuthorizationHeader(t *testing.T) {
 	validator := &fakeOrgValidator{valid: true}
-	mw := NewOrgContextMiddleware(validator, false, "local", "email")
+	mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "acme.platform-mesh.io"
@@ -398,7 +405,7 @@ func TestSetRequestContextReturns401ForMalformedAuthorizationHeader(t *testing.T
 
 func TestNewOrgContextMiddlewareFallsBackToDefaultLocalOrg(t *testing.T) {
 	validator := &fakeOrgValidator{valid: false}
-	mw := NewOrgContextMiddleware(validator, true, "", "email")
+	mw := newOrgContextMiddlewareForTest(validator, true, "", "email")
 
 	req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=test", nil)
 	req.Host = "localhost:8443"
@@ -485,7 +492,7 @@ func TestSetRequestContextRejectionsAreProblemDetails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mw := NewOrgContextMiddleware(tt.validator, false, "local", "email")
+			mw := newOrgContextMiddlewareForTest(tt.validator, false, "local", "email")
 
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search?q=topsecretquery", nil)
 			req.Host = tt.host
@@ -534,7 +541,7 @@ func TestSetRequestContextAcceptsExternalOIDC(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			validator := &fakeOrgValidator{valid: valid}
-			mw := NewOrgContextMiddleware(validator, false, "local", "email")
+			mw := newOrgContextMiddlewareForTest(validator, false, "local", "email")
 			req := httptest.NewRequest(http.MethodGet, "/rest/v1/search", nil)
 			req.Host = "acme.platform-mesh.io:8443"
 			ctx := pmcontext.AddAuthHeaderToContext(req.Context(), "Bearer abc")
@@ -562,4 +569,14 @@ func TestSetRequestContextAcceptsExternalOIDC(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newOrgContextMiddlewareForTest(validator search.OrgAccessValidator, local bool, localOrg, userClaim string) *OrgContextMiddleware {
+	var bindings []config.OrganizationTokenBinding
+	for _, issuer := range []string{"https://idp.example.org/auth/realms/acme-tenant", "https://identity.example.org"} {
+		for _, org := range []string{"acme", "localhost"} {
+			bindings = append(bindings, config.OrganizationTokenBinding{Issuer: issuer, Audience: "test-portal", Organization: org})
+		}
+	}
+	return NewOrgContextMiddleware(validator, local, localOrg, userClaim, bindings...)
 }

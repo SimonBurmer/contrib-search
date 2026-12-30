@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	pmsearchv1alpha1 "go.platform-mesh.io/search-operator/api/v1alpha1"
 	"go.platform-mesh.io/search-service/internal/config"
 
 	"k8s.io/client-go/rest"
@@ -204,6 +205,96 @@ func TestListIndicesReturnsMultipleIndexesPerResource(t *testing.T) {
 	}
 	if len(refs) != 2 {
 		t.Fatalf("expected 2 refs, got %d", len(refs))
+	}
+}
+
+func TestListIndicesKeepsFallbackWithinOrganization(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		labeled      bool
+		onlyOtherOrg bool
+	}{
+		{name: "unlabeled mixed organizations"},
+		{name: "labeled explicit mismatch", labeled: true},
+		{name: "unlabeled other organization only", onlyOtherOrg: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/clusters/root:orgs/apis/tenancy.kcp.io/v1alpha1/workspaces/alpha" {
+					writeJSON(t, w, workspacePayload("alpha", "cluster-alpha"))
+					return
+				}
+				if r.URL.Path != "/clusters/root:providers:search/apis/search.platform-mesh.io/v1alpha1/searchindexes" {
+					writeJSON(t, w, searchIndexListPayload(map[string]any{"items": []map[string]any{}}))
+					return
+				}
+				items := []map[string]any{}
+				if tc.labeled || r.URL.Query().Get("labelSelector") == "" {
+					items = append(items, map[string]any{
+						"metadata": map[string]any{"name": "pm-cluster-beta-components"},
+						"spec":     map[string]any{"indexPrefix": "pm", "organizationClusterID": "cluster-beta"},
+						"status":   map[string]any{"indexName": "pm-cluster-beta-components"},
+					})
+					if !tc.onlyOtherOrg {
+						items = append(items, map[string]any{
+							"metadata": map[string]any{"name": "pm-cluster-alpha-accounts"},
+							"spec":     map[string]any{"indexPrefix": "pm"},
+							"status":   map[string]any{"indexName": "pm-cluster-alpha-accounts"},
+						})
+					}
+				}
+				writeJSON(t, w, searchIndexListPayload(map[string]any{"items": items}))
+			}))
+			defer server.Close()
+			refs, err := newTestResolver(t, server.URL).ListIndices(t.Context(), "alpha")
+			if tc.onlyOtherOrg {
+				if err == nil {
+					t.Fatalf("other organization index accepted: %+v", refs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(refs) != 1 || refs[0].IndexName != "pm-cluster-alpha-accounts" || refs[0].OrganizationClusterID != "cluster-alpha" {
+				t.Fatalf("cross-organization index: %+v", refs)
+			}
+		})
+	}
+}
+
+func TestMapSearchIndexRejectsCrossOrganization(t *testing.T) {
+	for _, tc := range []struct {
+		name, explicitOrg, indexName string
+	}{
+		{name: "explicit organization mismatch", explicitOrg: "cluster-beta", indexName: "pm-cluster-beta-components"},
+		{name: "status points to other organization", explicitOrg: "cluster-alpha", indexName: "pm-cluster-beta-components"},
+		{name: "unscoped concrete index", explicitOrg: "cluster-alpha", indexName: "components"},
+		{name: "multiple index expression", explicitOrg: "cluster-alpha", indexName: "pm-cluster-alpha-components,pm-cluster-beta-components"},
+		{name: "wildcard index expression", explicitOrg: "cluster-alpha", indexName: "pm-cluster-alpha-*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := pmsearchv1alpha1.SearchIndex{}
+			item.Name = "pm-cluster-alpha-components"
+			item.Spec.IndexPrefix = "pm"
+			item.Spec.OrganizationClusterID = tc.explicitOrg
+			item.Status.IndexName = tc.indexName
+			if ref, ok := mapSearchIndexRef(item, "cluster-alpha", config.SearchIndexConfig{}); ok {
+				t.Fatalf("cross-organization reference: %+v", ref)
+			}
+		})
+	}
+}
+
+func TestMapSearchIndexKeepsOrganizationScopedLegacyIndex(t *testing.T) {
+	item := pmsearchv1alpha1.SearchIndex{}
+	item.Name = "pm-cluster-alpha-components"
+	item.Spec.IndexPrefix = "pm"
+	item.Spec.OrganizationClusterID = "cluster-alpha"
+	item.Status.IndexName = "cluster-alpha"
+	ref, ok := mapSearchIndexRef(item, "cluster-alpha", config.SearchIndexConfig{})
+	if !ok || ref.IndexName != "cluster-alpha" || ref.Resource != "components" {
+		t.Fatalf("legacy index rejected: %+v", ref)
 	}
 }
 

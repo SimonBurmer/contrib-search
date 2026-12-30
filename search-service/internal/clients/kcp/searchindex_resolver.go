@@ -176,7 +176,7 @@ func (s *SearchIndexResolver) resolveOrganizationClusterID(ctx context.Context, 
 }
 
 func (s *SearchIndexResolver) listSearchIndicesForOrg(ctx context.Context, orgClusterID string) (pmsearchv1alpha1.SearchIndexList, error) {
-	list, err := listSearchIndices(ctx, s.searchIndexClient, s.cfg, orgClusterID)
+	list, err := listSearchIndices(ctx, s.searchIndexClient, s.cfg, orgClusterID, true)
 	if err != nil {
 		return list, err
 	}
@@ -184,7 +184,7 @@ func (s *SearchIndexResolver) listSearchIndicesForOrg(ctx context.Context, orgCl
 		return list, nil
 	}
 
-	list, err = listSearchIndices(ctx, s.searchIndexClient, s.cfg, "")
+	list, err = listSearchIndices(ctx, s.searchIndexClient, s.cfg, orgClusterID, false)
 	if err != nil {
 		return list, fmt.Errorf("fallback: %w", err)
 	}
@@ -193,7 +193,7 @@ func (s *SearchIndexResolver) listSearchIndicesForOrg(ctx context.Context, orgCl
 	}
 
 	if s.cfg.OrgWorkspacePath != s.cfg.WorkspacePath {
-		orgList, orgErr := listSearchIndices(ctx, s.orgSearchIndexClient, s.cfg, orgClusterID)
+		orgList, orgErr := listSearchIndices(ctx, s.orgSearchIndexClient, s.cfg, orgClusterID, true)
 		if orgErr != nil {
 			return orgList, orgErr
 		}
@@ -203,7 +203,7 @@ func (s *SearchIndexResolver) listSearchIndicesForOrg(ctx context.Context, orgCl
 	}
 
 	if s.cfg.OrgWorkspacePath != s.cfg.WorkspacePath {
-		orgList, orgErr := listSearchIndices(ctx, s.orgSearchIndexClient, s.cfg, "")
+		orgList, orgErr := listSearchIndices(ctx, s.orgSearchIndexClient, s.cfg, orgClusterID, false)
 		if orgErr != nil {
 			return orgList, fmt.Errorf("fallback: %w", orgErr)
 		}
@@ -215,11 +215,11 @@ func (s *SearchIndexResolver) listSearchIndicesForOrg(ctx context.Context, orgCl
 	return list, nil
 }
 
-func listSearchIndices(ctx context.Context, client dynamic.Interface, cfg config.SearchIndexConfig, orgClusterID string) (pmsearchv1alpha1.SearchIndexList, error) {
+func listSearchIndices(ctx context.Context, client dynamic.Interface, cfg config.SearchIndexConfig, orgClusterID string, useLabelSelector bool) (pmsearchv1alpha1.SearchIndexList, error) {
 	var list pmsearchv1alpha1.SearchIndexList
 
 	listOpts := metav1.ListOptions{}
-	if orgClusterID != "" {
+	if useLabelSelector && orgClusterID != "" {
 		listOpts.LabelSelector = fmt.Sprintf("%s=%s", searchIndexOrgClusterIDLabel, orgClusterID)
 	}
 
@@ -234,6 +234,9 @@ func listSearchIndices(ctx context.Context, client dynamic.Interface, cfg config
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, &searchIndex); err != nil {
 			return list, fmt.Errorf("decode SearchIndex %q: %w", item.GetName(), err)
 		}
+		if _, ok := mapSearchIndexRef(searchIndex, orgClusterID, cfg); orgClusterID != "" && !ok {
+			continue
+		}
 		items = append(items, searchIndex)
 	}
 
@@ -242,6 +245,12 @@ func listSearchIndices(ctx context.Context, client dynamic.Interface, cfg config
 }
 
 func mapSearchIndexRef(item pmsearchv1alpha1.SearchIndex, orgClusterID string, cfg config.SearchIndexConfig) (search.SearchIndexRef, bool) {
+	if orgClusterID == "" {
+		return search.SearchIndexRef{}, false
+	}
+	if explicitOrg := strings.TrimSpace(item.Spec.OrganizationClusterID); explicitOrg != "" && explicitOrg != orgClusterID {
+		return search.SearchIndexRef{}, false
+	}
 	indexName := strings.TrimSpace(item.Status.IndexName)
 	if indexName == "" {
 		indexName = strings.TrimSpace(item.Name)
@@ -250,7 +259,11 @@ func mapSearchIndexRef(item pmsearchv1alpha1.SearchIndex, orgClusterID string, c
 		return search.SearchIndexRef{}, false
 	}
 
-	orgID := firstNonEmpty(strings.TrimSpace(item.Spec.OrganizationClusterID), orgClusterID)
+	orgID := orgClusterID
+	// The concrete OpenSearch index must belong to the resolved organization too.
+	if indexName != normalizeName(indexName) || (indexName != orgID && deriveResourceName(indexName, item.Spec.IndexPrefix, orgID) == "") {
+		return search.SearchIndexRef{}, false
+	}
 	resource := deriveResourceName(item.Name, item.Spec.IndexPrefix, orgID)
 	if resource == "" {
 		resource = deriveResourceName(indexName, item.Spec.IndexPrefix, orgID)
@@ -367,13 +380,4 @@ var workspaceGVR = schema.GroupVersionResource{
 	Group:    "tenancy.kcp.io",
 	Version:  "v1alpha1",
 	Resource: "workspaces",
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

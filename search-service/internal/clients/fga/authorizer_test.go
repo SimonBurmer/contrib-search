@@ -36,10 +36,14 @@ type fakeClient struct {
 	listObjectsRequest *openfgav1.ListObjectsRequest
 	listObjectsResult  *openfgav1.ListObjectsResponse
 	listObjectsErr     error
+	stores             []*openfgav1.Store
+	batchRequest       *openfgav1.BatchCheckRequest
+	batchResult        *openfgav1.BatchCheckResponse
 }
 
-func (f *fakeClient) BatchCheck(context.Context, *openfgav1.BatchCheckRequest, ...grpc.CallOption) (*openfgav1.BatchCheckResponse, error) {
-	return nil, nil
+func (f *fakeClient) BatchCheck(_ context.Context, req *openfgav1.BatchCheckRequest, _ ...grpc.CallOption) (*openfgav1.BatchCheckResponse, error) {
+	f.batchRequest = req
+	return f.batchResult, nil
 }
 
 func (f *fakeClient) ListObjects(_ context.Context, req *openfgav1.ListObjectsRequest, _ ...grpc.CallOption) (*openfgav1.ListObjectsResponse, error) {
@@ -48,7 +52,53 @@ func (f *fakeClient) ListObjects(_ context.Context, req *openfgav1.ListObjectsRe
 }
 
 func (f *fakeClient) ListStores(context.Context, *openfgav1.ListStoresRequest, ...grpc.CallOption) (*openfgav1.ListStoresResponse, error) {
+	if f.stores != nil {
+		return &openfgav1.ListStoresResponse{Stores: f.stores}, nil
+	}
 	return &openfgav1.ListStoresResponse{Stores: []*openfgav1.Store{{Id: "store-acme", Name: "acme"}}}, nil
+}
+
+func TestAuthorizerKeepsAccountAndResultChecksInRequestedOrganization(t *testing.T) {
+	client := &fakeClient{
+		stores:            []*openfgav1.Store{{Id: "store-beta", Name: "beta"}, {Id: "store-alpha", Name: "alpha"}},
+		listObjectsResult: &openfgav1.ListObjectsResponse{Objects: []string{"core_platform-mesh_io_account:cluster-alpha/alpha"}},
+		batchResult: &openfgav1.BatchCheckResponse{Result: map[string]*openfgav1.BatchCheckSingleResult{
+			"0": {CheckResult: &openfgav1.BatchCheckSingleResult_Allowed{Allowed: true}}, "1": {CheckResult: &openfgav1.BatchCheckSingleResult_Allowed{Allowed: false}},
+		}},
+	}
+	authorizer := NewAuthorizer(client, *config.NewServiceConfig())
+	accounts, err := authorizer.ListAccessibleAccounts(t.Context(), "alpha", "user@example.org", "")
+	if err != nil || len(accounts) != 1 {
+		t.Fatalf("account access: %v", err)
+	}
+	if req := client.listObjectsRequest; req.StoreId != "store-alpha" || req.User != "user:user@example.org" {
+		t.Fatalf("wrong account scope: %+v", req)
+	}
+	result, err := authorizer.FilterAuthorized(t.Context(), search.AuthorizationRequest{
+		Organization: "alpha", User: "user@example.org", Relation: "get",
+		Hits: []search.OpenSearchHit{
+			{Source: map[string]any{"fga_object": "resource:cluster-alpha/item"}},
+			{Source: map[string]any{"fga_object": "resource:cluster-beta/item"}},
+			{Source: map[string]any{"name": "missing auth context"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.Allowed, []bool{true, false, false}) {
+		t.Fatalf("unauthorized result accepted: %+v", result)
+	}
+	if client.batchRequest.StoreId != "store-alpha" {
+		t.Fatalf("wrong result store: %+v", client.batchRequest)
+	}
+	for _, check := range client.batchRequest.Checks {
+		if check.TupleKey.User != "user:user@example.org" || check.TupleKey.Relation != "get" {
+			t.Fatalf("wrong result identity: %+v", check)
+		}
+	}
+	if _, err := authorizer.ListAccessibleAccounts(t.Context(), "gamma", "user@example.org", ""); err == nil {
+		t.Fatal("unknown organization used a different store")
+	}
 }
 
 func TestAuthorizerListAccessibleAccounts(t *testing.T) {
